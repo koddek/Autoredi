@@ -6,8 +6,11 @@
         <TargetFramework>net11.0</TargetFramework>
         <LangVersion>15</LangVersion>
         <PackageId>Autoredi</PackageId>
-        <Version>2.0.0</Version>
+        <Version>2.1.0</Version>
         <IsPackable>true</IsPackable>
+        <!-- The attribute package is trim/AOT-safe: it carries no reflection and no runtime
+             dependencies beyond MEDI abstractions. The analyzers prove it on every build. -->
+        <IsAotCompatible>true</IsAotCompatible>
         <!-- No GeneratePackageOnBuild: pack is an explicit, verified step (CI and
              scripts/verify-package-smoke.mjs both call dotnet pack). Building the solution must
              not require the strong-name key, and must not silently produce a package. -->
