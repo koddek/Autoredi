@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-12-07
+
+### Changed (breaking)
+- **One attribute surface for service types.** `AutorediAttribute` now takes `(ServiceLifetime lifetime = Transient, params Type[] serviceTypes)`, and `ServiceKey`, `Group`, and `Priority` are named properties. The old `interfaceType` constructor parameter and the parallel `InterfaceTypes` property are gone: `[Autoredi(Scoped, typeof(IRepo), typeof(ICache), ServiceKey = "sql")]`.
+- **Priority now means preference.** Descriptors are emitted in ascending priority order, so a higher priority is registered last and wins MEDI's last-registration single-service resolution. Previously the highest priority was emitted first and therefore lost a single-service conflict. Ties still break alphabetically by implementation type name.
+
+### Fixed
+- An assembly named `All` can no longer lose its assembly-wide method to a group named `AllAssembly`: the assembly method name is reserved before groups claim names.
+- Group names containing C# line separators (U+2028/U+2029/U+0085) can no longer break out of the generated `///` documentation comment.
+- Duplicate service types are removed by symbol identity instead of display string, which could collapse distinct types across extern aliases.
+- AUTOREDI025 is only reported for executables, where the aggregator that skips the referenced assembly actually exists.
+- Classes nested inside a generic type are rejected with AUTOREDI012 instead of emitting an unconstructable type reference.
+- AUTOREDI010 and AUTOREDI012 messages now include the offending value or the concrete reason.
+
+### Performance
+- Generated methods skip the descriptor index entirely when the service collection is empty (the common startup path), so registration into a fresh collection allocates nothing beyond the descriptors themselves.
+- The index is pre-sized from the collection count, and the assembly probe no longer walks referenced assemblies for class libraries that never emit an aggregator.
+
 ## [2.0.0] - 2026-11-16
 
 ### Changed

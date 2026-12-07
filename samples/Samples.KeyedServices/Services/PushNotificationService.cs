@@ -8,7 +8,7 @@ namespace Samples.KeyedServices.Services;
 /// <summary>
 /// Push notification service implementation with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKeys.Push)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = ServiceKeys.Push)]
 public class PushNotificationService : INotificationService
 {
     public string Channel => "Push";

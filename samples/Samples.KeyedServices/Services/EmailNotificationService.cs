@@ -8,7 +8,7 @@ namespace Samples.KeyedServices.Services;
 /// <summary>
 /// Email notification service implementation with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKeys.Email)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = ServiceKeys.Email)]
 public class EmailNotificationService : INotificationService
 {
     public string Channel => "Email";

@@ -76,11 +76,10 @@ public sealed class AutorediGenerator : IIncrementalGenerator
 
     private static Diagnostic ToDiagnostic(DiagnosticInfo info)
     {
-        var descriptor = Diagnostics.Resolve(info.Id);
         var location = info.ToLocation();
         return string.IsNullOrEmpty(info.Arg1)
-            ? Diagnostic.Create(descriptor, location, info.Arg0)
-            : Diagnostic.Create(descriptor, location, info.Arg0, info.Arg1);
+            ? Diagnostic.Create(info.Descriptor, location, info.Arg0)
+            : Diagnostic.Create(info.Descriptor, location, info.Arg0, info.Arg1);
     }
 }
 
@@ -121,6 +120,12 @@ internal static class AutorediAllServicesSource
     {
         var assemblyName = compilation.AssemblyName ?? compilation.Assembly.Name;
         var isExecutable = compilation.Options.OutputKind is not (OutputKind.DynamicallyLinkedLibrary or OutputKind.NetModule);
+        if (!isExecutable)
+        {
+            // Only executables emit the aggregator, so the referenced-assembly walk is pure
+            // waste for class libraries.
+            return new AggregatorProbe(false, assemblyName, ImmutableArray<string>.Empty, ImmutableArray<(string, string)>.Empty);
+        }
 
         var contributors = new List<string>();
         var incompatible = new List<(string AssemblyName, string Suffix)>();
@@ -145,14 +150,14 @@ internal static class AutorediAllServicesSource
 
     public static void Emit(SourceProductionContext spc, bool selfContributes, AggregatorProbe probe)
     {
-        foreach (var (name, suffix) in probe.IncompatibleAssemblies)
-        {
-            spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ReferencedAssemblyNotCompatible, Location.None, name, suffix));
-        }
-
         if (!probe.IsExecutable)
         {
             return;
+        }
+
+        foreach (var (name, suffix) in probe.IncompatibleAssemblies)
+        {
+            spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.ReferencedAssemblyNotCompatible, Location.None, name, suffix));
         }
 
         List<string> assemblyNames = [.. probe.OrderedReferencedContributors];

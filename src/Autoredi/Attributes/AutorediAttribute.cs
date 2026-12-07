@@ -22,10 +22,10 @@ namespace Autoredi.Attributes;
 /// implementation types as AUTOREDI012.
 /// </para>
 /// <para>
-/// All generated registrations use TryAdd semantics: they fill gaps and never replace an
-/// existing descriptor. For multiple implementations of one service type, MEDI keeps all
-/// descriptors and resolves a single service using its normal last-registration behavior.
-/// Calling the same generated method twice adds no duplicate descriptors.
+/// All generated registrations use fill-gap semantics: they never replace an existing
+/// descriptor. For multiple implementations of one service type, MEDI keeps all descriptors
+/// and resolves a single service using its normal last-registration behavior. Calling the same
+/// generated method twice adds no duplicate descriptors.
 /// </para>
 /// </remarks>
 /// <example>
@@ -42,8 +42,15 @@ namespace Autoredi.Attributes;
 /// <example>
 /// Register against an interface, keyed for multiple implementations:
 /// <code>
-/// [Autoredi(ServiceLifetime.Scoped, typeof(IRepository), "sql")]
+/// [Autoredi(ServiceLifetime.Scoped, typeof(IRepository), ServiceKey = "sql")]
 /// public class SqlRepository : IRepository { }
+/// </code>
+/// </example>
+/// <example>
+/// Register several interfaces at once:
+/// <code>
+/// [Autoredi(ServiceLifetime.Scoped, typeof(IRepository), typeof(ICache))]
+/// public class RedisStore : IRepository, ICache { }
 /// </code>
 /// </example>
 /// <example>
@@ -57,33 +64,14 @@ namespace Autoredi.Attributes;
 /// The service lifetime to register with. Defaults to <see cref="ServiceLifetime.Transient"/>.
 /// Values outside the three enum members are rejected at compile time (AUTOREDI010).
 /// </param>
-/// <param name="interfaceType">
-/// The optional service type (usually an interface) to register the class against. When set, no
-/// self-registration is emitted. Must be an interface implemented by the decorated class, or the
+/// <param name="serviceTypes">
+/// The service types (usually interfaces) to register the class against. Empty registers the
+/// class as itself. Each entry must be an interface implemented by the decorated class, or the
 /// generator reports AUTOREDI011 / AUTOREDI007 instead of emitting broken code.
 /// </param>
-/// <param name="serviceKey">
-/// The optional key for keyed registrations (MEDI 8+), enabling multiple implementations of the
-/// same service type. Resolve with <c>GetKeyedService</c> or inject via <c>[FromKeyedServices]</c>.
-/// </param>
-/// <param name="group">
-/// The optional group name used to partition registrations into separate generated methods
-/// (<c>AddAutorediServices{Group}</c>). Names that are not valid C# identifiers are sanitized
-/// with warning AUTOREDI018.
-/// </param>
-/// <param name="priority">
-/// Higher values are emitted earlier within the selected method (default 0). The generated
-/// descriptor order is deterministic and ties break alphabetically by implementation type name.
-/// When multiple implementations share a service type, MEDI's normal single-service resolution
-/// still follows the last registered descriptor; use keyed services when selection must be explicit.
-/// </param>
-[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
 public sealed class AutorediAttribute(
     ServiceLifetime lifetime = ServiceLifetime.Transient,
-    Type? interfaceType = null,
-    string? serviceKey = null,
-    string? group = null,
-    int priority = 0
+    params Type[] serviceTypes
 ) : Attribute
 {
     /// <summary>
@@ -92,47 +80,33 @@ public sealed class AutorediAttribute(
     public ServiceLifetime Lifetime => lifetime;
 
     /// <summary>
-    /// Gets the single interface to register the class against, if specified.
+    /// Gets the service types the class is registered against. Empty means register as itself.
     /// </summary>
     /// <remarks>
-    /// Ignored when <see cref="InterfaceTypes"/> has at least one entry.
-    /// Positional attribute arguments cannot skip parameters: always pass the lifetime first,
-    /// e.g. <c>[Autoredi(ServiceLifetime.Transient, typeof(IFoo))]</c>.
+    /// Duplicate entries are emitted once. Entries may be open generic definitions
+    /// (<c>typeof(IFoo&lt;&gt;)</c>) when the decorated class is a generic implementation.
     /// </remarks>
-    public Type? InterfaceType => interfaceType;
+    public Type[] ServiceTypes => serviceTypes ?? Type.EmptyTypes;
 
     /// <summary>
-    /// Gets the service key for keyed registrations, if specified.
+    /// Gets or sets the key for keyed registrations (MEDI 8+), enabling multiple implementations
+    /// of the same service type. Resolve with <c>GetKeyedService</c> or inject via
+    /// <c>[FromKeyedServices]</c>.
     /// </summary>
-    public string? ServiceKey => serviceKey;
+    public string? ServiceKey { get; set; }
 
     /// <summary>
-    /// Gets the group name controlling which generated method registers the class.
+    /// Gets or sets the group name used to partition registrations into separate generated
+    /// methods (<c>AddAutorediServices{Group}</c>). Names that are not valid C# identifiers are
+    /// sanitized with warning AUTOREDI018.
     /// </summary>
-    public string? Group => group;
+    public string? Group { get; set; }
 
     /// <summary>
-    /// Gets the registration priority (higher values are emitted first within the selected method).
+    /// Gets or sets the registration priority (default 0). Within one generated method, lower
+    /// priorities are emitted first and higher priorities last, so a higher priority wins MEDI's
+    /// last-registration single-service resolution and appears last in <c>IEnumerable&lt;T&gt;</c>.
+    /// Ties break alphabetically by implementation type name.
     /// </summary>
-    public int Priority => priority;
-
-    /// <summary>
-    /// Gets or sets the interfaces to register the class against. When provided with at least
-    /// one entry it replaces <see cref="InterfaceType"/>, and no self-registration is emitted.
-    /// Duplicate interface entries are emitted once.
-    /// </summary>
-    /// <remarks>
-    /// Each entry must be an interface implemented by the decorated class; otherwise the
-    /// generator reports AUTOREDI011 / AUTOREDI007 at compile time.
-    /// Because this is a property (constructor-parameter binding does not apply), set it with
-    /// named-argument syntax; a collection expression keeps it concise.
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// [Autoredi(ServiceLifetime.Scoped, InterfaceTypes = [typeof(IRepo), typeof(ICache)])]
-    /// public class RedisStore : IRepo, ICache { }
-    /// </code>
-    /// Generates one descriptor per interface sharing lifetime, key, group, and priority.
-    /// </example>
-    public Type[]? InterfaceTypes { get; set; }
+    public int Priority { get; set; }
 }

@@ -29,23 +29,23 @@ internal static class ServiceRegistrationExtractor
         // Validate the requested service types first; a generic implementation is only
         // legitimate when every requested service type is an open generic definition.
         var (serviceTypes, requestedCount, requestedOpenCount) =
-            ExtractInterfaceTypes(attribute, symbol, location, diagnostics, ct);
+            ExtractServiceTypes(attribute, symbol, location, diagnostics, ct);
         var allowsGeneric = requestedCount > 0 && requestedOpenCount == requestedCount;
         ValidateImplementationType(symbol, location, allowsGeneric, diagnostics);
 
         var lifetime = ExtractLifetime(attribute, symbol, location, diagnostics, ct);
-        var serviceKey = ExtractStringArgument(attribute, 2, "ServiceKey");
-        var group = ExtractStringArgument(attribute, 3, "Group");
+        var serviceKey = ExtractStringArgument(attribute, "ServiceKey");
+        var group = ExtractStringArgument(attribute, "Group");
         var priority = ExtractPriority(attribute);
 
-        var interfaceEntries = serviceTypes
+        var serviceEntries = serviceTypes
             .Select(t => new ServiceTypeEntry(
                 t.IsUnboundGenericType ? OpenGenericTypeName(t) : t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 t.IsUnboundGenericType))
             .ToImmutableArray();
 
         return new AutorediTarget(
-            InterfaceTypes: new EquatableArray<ServiceTypeEntry>(interfaceEntries),
+            ServiceTypes: new EquatableArray<ServiceTypeEntry>(serviceEntries),
             Diagnostics: new EquatableArray<DiagnosticInfo>(diagnostics.ToImmutableArray()),
             ImplementationType: symbol.IsGenericType
                 ? OpenGenericTypeName(symbol)
@@ -74,10 +74,15 @@ internal static class ServiceRegistrationExtractor
             : new SourceLocation(filePath!, syntaxLocation.SourceSpan, syntaxLocation.GetLineSpan().Span);
     }
 
-    private static ServiceLifetime ExtractLifetime(AttributeData attribute, INamedTypeSymbol symbol, SourceLocation? location, List<DiagnosticInfo> diagnostics, CancellationToken ct)
+    private static ServiceLifetime ExtractLifetime(
+        AttributeData attribute,
+        INamedTypeSymbol symbol,
+        SourceLocation? location,
+        List<DiagnosticInfo> diagnostics,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var raw = GetArgument(attribute, 0, "Lifetime");
+        var raw = GetConstructorArgument(attribute, 0);
         if (raw is null || raw.Value.Value is null)
         {
             return DefaultLifetime;
@@ -88,24 +93,27 @@ internal static class ServiceRegistrationExtractor
             return (ServiceLifetime)value;
         }
 
-        diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidLifetime.Id, symbol.Name, location));
+        diagnostics.Add(CreateDiagnosticInfo(
+            Diagnostics.InvalidLifetime,
+            symbol.Name,
+            raw.Value.Value.ToString() ?? "<null>",
+            location));
         return DefaultLifetime;
     }
 
-    private static string? ExtractStringArgument(AttributeData attribute, int position, string namedName) =>
-        GetArgument(attribute, position, namedName)?.Value?.ToString();
+    private static string? ExtractStringArgument(AttributeData attribute, string namedName) =>
+        GetNamedArgument(attribute, namedName)?.Value?.ToString();
 
     private static int ExtractPriority(AttributeData attribute) =>
-        GetArgument(attribute, 4, "Priority")?.Value as int? ?? 0;
+        GetNamedArgument(attribute, "Priority")?.Value as int? ?? 0;
 
     /// <summary>
-    /// Resolves the requested service types. Explicit InterfaceTypes (array) replaces the
-    /// single InterfaceType when present with at least one entry; otherwise the single value
-    /// applies. No entries at all means register-the-class-as-itself. Also reports how many
-    /// entries were requested and how many of those were open generic definitions, so the
-    /// implementation validator can tell a legitimate generic implementation from a broken one.
+    /// Resolves the requested service types from the constructor's params array. No entries
+    /// means register-the-class-as-itself. Also reports how many entries were requested and how
+    /// many of those were open generic definitions, so the implementation validator can tell a
+    /// legitimate generic implementation from a broken one.
     /// </summary>
-    private static (IReadOnlyList<INamedTypeSymbol> Types, int RequestedCount, int RequestedOpenCount) ExtractInterfaceTypes(
+    private static (IReadOnlyList<INamedTypeSymbol> Types, int RequestedCount, int RequestedOpenCount) ExtractServiceTypes(
         AttributeData attribute,
         INamedTypeSymbol symbol,
         SourceLocation? location,
@@ -113,40 +121,28 @@ internal static class ServiceRegistrationExtractor
         CancellationToken ct)
     {
         // Roslyn pads ConstructorArguments to every constructor parameter, so an omitted
-        // InterfaceTypes still appears as an Array constant whose Values is a default
+        // params array still appears as an Array constant whose Values is a default
         // ImmutableArray. Treat only non-default, non-empty arrays as explicitly provided.
-        var arrayArg = GetArgument(attribute, 5, "InterfaceTypes");
-        if (arrayArg is { } array
-            && array.Kind == TypedConstantKind.Array
-            && !array.Values.IsDefault
-            && array.Values.Length > 0)
+        var argument = GetConstructorArgument(attribute, 1);
+        if (argument is not { } array
+            || array.Kind != TypedConstantKind.Array
+            || array.Values.IsDefault
+            || array.Values.Length == 0)
         {
-            var types = new List<INamedTypeSymbol>();
-            var requestedOpen = 0;
-            foreach (var item in array.Values)
-            {
-                CollectInterface(item, symbol, location, diagnostics, types, ct);
-                if (item.Value is INamedTypeSymbol t && t.IsUnboundGenericType)
-                {
-                    requestedOpen++;
-                }
-            }
-
-            return (DistinctTypes(types), array.Values.Length, requestedOpen);
+            return ([], 0, 0);
         }
 
-        var single = GetArgument(attribute, 1, "InterfaceType");
-        // A padded default for the omitted parameter surfaces as a null Value; only an
-        // explicitly provided typeof(...) reaches interface validation.
-        if (single is { } constant && constant.Value is not null)
+        var types = new List<INamedTypeSymbol>(array.Values.Length);
+        foreach (var item in array.Values)
         {
-            var types = new List<INamedTypeSymbol>();
-            CollectInterface(constant, symbol, location, diagnostics, types, ct);
-            var requestedOpen = constant.Value is INamedTypeSymbol t && t.IsUnboundGenericType ? 1 : 0;
-            return (DistinctTypes(types), 1, requestedOpen);
+            CollectInterface(item, symbol, location, diagnostics, types, ct);
         }
 
-        return ([], 0, 0);
+        // Count only valid, distinct entries: an invalid or duplicate open generic request
+        // must not disqualify an otherwise legitimate generic implementation.
+        var distinct = DistinctTypes(types);
+        var requestedOpen = distinct.Count(type => type.IsUnboundGenericType);
+        return (distinct, distinct.Count, requestedOpen);
     }
 
     private static void CollectInterface(
@@ -160,19 +156,19 @@ internal static class ServiceRegistrationExtractor
         ct.ThrowIfCancellationRequested();
         if (constant.Value is not INamedTypeSymbol type)
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidInterfaceType.Id, implementor.Name, "<null>", location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidInterfaceType, implementor.Name, "<null>", location));
             return;
         }
 
         if (type.TypeKind != TypeKind.Interface)
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidInterfaceType.Id, implementor.Name, type.ToDisplayString(), location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidInterfaceType, implementor.Name, type.ToDisplayString(), location));
             return;
         }
 
         if (!IsAccessibleFromGeneratedCode(type, implementor.ContainingAssembly))
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.ServiceTypeNotAccessible.Id, implementor.Name, type.ToDisplayString(), location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.ServiceTypeNotAccessible, implementor.Name, type.ToDisplayString(), location));
             return;
         }
 
@@ -184,7 +180,7 @@ internal static class ServiceRegistrationExtractor
 
         if (!implementor.AllInterfaces.Contains(type, SymbolEqualityComparer.Default))
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InterfaceNotImplemented.Id, implementor.Name, type.ToDisplayString(), location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InterfaceNotImplemented, implementor.Name, type.ToDisplayString(), location));
             return;
         }
 
@@ -205,11 +201,23 @@ internal static class ServiceRegistrationExtractor
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+
+        // An open generic service type nested inside a generic type cannot be expressed as a
+        // single unbound typeof() that MEDI can close; reject it instead of emitting broken code.
+        for (var containing = serviceType.ContainingType; containing is not null; containing = containing.ContainingType)
+        {
+            if (containing.TypeParameters.Length > 0)
+            {
+                diagnostics.Add(CreateDiagnosticInfo(Diagnostics.OpenGenericServiceTypeMismatch, implementor.Name, serviceType.ToDisplayString(), location));
+                return;
+            }
+        }
+
         var serviceKey = DefinitionKey(serviceType);
         var implemented = implementor.AllInterfaces.FirstOrDefault(i => DefinitionKey(i) == serviceKey);
         if (implemented is null)
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InterfaceNotImplemented.Id, implementor.Name, serviceType.ToDisplayString(), location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InterfaceNotImplemented, implementor.Name, serviceType.ToDisplayString(), location));
             return;
         }
 
@@ -231,7 +239,7 @@ internal static class ServiceRegistrationExtractor
 
         if (!matches)
         {
-            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.OpenGenericServiceTypeMismatch.Id, implementor.Name, serviceType.ToDisplayString(), location));
+            diagnostics.Add(CreateDiagnosticInfo(Diagnostics.OpenGenericServiceTypeMismatch, implementor.Name, serviceType.ToDisplayString(), location));
             return;
         }
 
@@ -272,18 +280,18 @@ internal static class ServiceRegistrationExtractor
     }
 
     private static DiagnosticInfo CreateDiagnosticInfo(
-        string id,
+        DiagnosticDescriptor descriptor,
         string arg0,
-        SourceLocation? location) => CreateDiagnosticInfo(id, arg0, string.Empty, location);
+        SourceLocation? location) => CreateDiagnosticInfo(descriptor, arg0, string.Empty, location);
 
     private static DiagnosticInfo CreateDiagnosticInfo(
-        string id,
+        DiagnosticDescriptor descriptor,
         string arg0,
         string arg1,
         SourceLocation? location) =>
         location is { } loc
-            ? new DiagnosticInfo(id, arg0, arg1, loc.FilePath, loc.TextSpan, loc.LineSpan)
-            : new DiagnosticInfo(id, arg0, arg1);
+            ? new DiagnosticInfo(descriptor, arg0, arg1, loc.FilePath, loc.TextSpan, loc.LineSpan)
+            : new DiagnosticInfo(descriptor, arg0, arg1);
 
     private static void ValidateImplementationType(
         INamedTypeSymbol symbol,
@@ -291,20 +299,64 @@ internal static class ServiceRegistrationExtractor
         bool allowsOpenGeneric,
         List<DiagnosticInfo> diagnostics)
     {
-        var hasPublicConstructor = symbol.InstanceConstructors.Any(c => c.DeclaredAccessibility == Accessibility.Public);
-        // A generic class is legitimate only when every requested service type is an open generic definition.
-        if (symbol.TypeKind == TypeKind.Class
-            && !symbol.IsStatic
-            && !symbol.IsAbstract
-            && (!symbol.IsGenericType || allowsOpenGeneric)
-            && !symbol.IsFileLocal
-            && IsAccessibleFromGeneratedCode(symbol, symbol.ContainingAssembly)
-            && hasPublicConstructor)
+        var problem = GetImplementationTypeProblem(symbol, allowsOpenGeneric);
+        if (problem is null)
         {
             return;
         }
 
-        diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidImplementationType.Id, symbol.Name, location));
+        diagnostics.Add(CreateDiagnosticInfo(Diagnostics.InvalidImplementationType, symbol.Name, problem, location));
+    }
+
+    /// <summary>
+    /// Returns why the decorated type cannot be constructed by MEDI, or null when it can.
+    /// </summary>
+    private static string? GetImplementationTypeProblem(INamedTypeSymbol symbol, bool allowsOpenGeneric)
+    {
+        if (symbol.TypeKind != TypeKind.Class)
+        {
+            return "it is not a class";
+        }
+
+        if (symbol.IsStatic)
+        {
+            return "it is static";
+        }
+
+        if (symbol.IsAbstract)
+        {
+            return "it is abstract";
+        }
+
+        if (symbol.IsGenericType && !allowsOpenGeneric)
+        {
+            return "it is generic but no requested service type is an open generic definition";
+        }
+
+        for (var containing = symbol.ContainingType; containing is not null; containing = containing.ContainingType)
+        {
+            if (containing.TypeParameters.Length > 0)
+            {
+                return "it is nested inside a generic type";
+            }
+        }
+
+        if (symbol.IsFileLocal)
+        {
+            return "it is file-local";
+        }
+
+        if (!IsAccessibleFromGeneratedCode(symbol, symbol.ContainingAssembly))
+        {
+            return "it is not accessible from generated code";
+        }
+
+        if (!symbol.InstanceConstructors.Any(c => c.DeclaredAccessibility == Accessibility.Public))
+        {
+            return "it has no public constructor";
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -335,23 +387,39 @@ internal static class ServiceRegistrationExtractor
         return true;
     }
 
-    private static IReadOnlyList<INamedTypeSymbol> DistinctTypes(IEnumerable<INamedTypeSymbol> types) =>
-        types
-            .GroupBy(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), StringComparer.Ordinal)
-            .Select(group => group.First())
-            .ToList();
+    /// <summary>
+    /// Removes duplicates by symbol identity (not display string, which can collide across
+    /// extern aliases).
+    /// </summary>
+    private static IReadOnlyList<INamedTypeSymbol> DistinctTypes(IEnumerable<INamedTypeSymbol> types)
+    {
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var result = new List<INamedTypeSymbol>();
+        foreach (var type in types)
+        {
+            if (seen.Add(type))
+            {
+                result.Add(type);
+            }
+        }
 
-    private static TypedConstant? GetArgument(AttributeData attribute, int position, string namedName)
+        return result;
+    }
+
+    private static TypedConstant? GetConstructorArgument(AttributeData attribute, int position) =>
+        attribute.ConstructorArguments.Length > position ? attribute.ConstructorArguments[position] : null;
+
+    private static TypedConstant? GetNamedArgument(AttributeData attribute, string name)
     {
         var namedArguments = attribute.NamedArguments;
         for (var i = 0; i < namedArguments.Length; i++)
         {
-            if (string.Equals(namedArguments[i].Key, namedName, StringComparison.Ordinal))
+            if (string.Equals(namedArguments[i].Key, name, StringComparison.Ordinal))
             {
                 return namedArguments[i].Value;
             }
         }
 
-        return attribute.ConstructorArguments.Length > position ? attribute.ConstructorArguments[position] : null;
+        return null;
     }
 }

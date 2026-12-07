@@ -21,6 +21,9 @@
 
         <ImplicitUsings>true</ImplicitUsings>
         <Nullable>enable</Nullable>
+        <!-- A warning is a defect. Every project in this repository builds clean today, so
+             keep it that way instead of letting one slide into a release. -->
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
         <IncludeSymbols>true</IncludeSymbols>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>

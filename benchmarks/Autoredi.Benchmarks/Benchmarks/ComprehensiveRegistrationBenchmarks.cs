@@ -148,20 +148,17 @@ public class ComprehensiveRegistrationBenchmarks
     public void Manual_Prioritized()
     {
         var services = new ServiceCollection();
-        // Manually registering in the correct priority order to match Autoredi's output
-        // High (100)
-        services.AddSingleton<PriorityHigh_0>();
-        services.AddScoped<PriorityHigh_1>();
-        services.AddTransient<PriorityHigh_2>();
-        // Mid (50)
-        services.AddSingleton<PriorityMid_0>();
-        services.AddScoped<PriorityMid_1>();
-        services.AddTransient<PriorityMid_2>();
-        // Low (0)
+        // Manually registering in the same order Autoredi emits: ascending priority,
+        // alphabetical within a priority (Low/Min at 0, Mid at 50, High at 100).
         services.AddSingleton<PriorityLow_0>();
         services.AddScoped<PriorityLow_1>();
         services.AddTransient<PriorityLow_2>();
-        // Min (0)
         services.AddSingleton<PriorityMin_0>();
+        services.AddSingleton<PriorityMid_0>();
+        services.AddScoped<PriorityMid_1>();
+        services.AddTransient<PriorityMid_2>();
+        services.AddSingleton<PriorityHigh_0>();
+        services.AddScoped<PriorityHigh_1>();
+        services.AddTransient<PriorityHigh_2>();
     }
 }

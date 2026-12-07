@@ -8,7 +8,7 @@ namespace Samples.KeyedServices.Services;
 /// <summary>
 /// SMS notification service implementation with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKeys.SMS)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = ServiceKeys.SMS)]
 public class SmsNotificationService : INotificationService
 {
     public string Channel => "SMS";

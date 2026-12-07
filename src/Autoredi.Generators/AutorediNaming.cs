@@ -65,7 +65,7 @@ internal static class AutorediNaming
             return "Default";
         }
 
-        if (!IsLetterStartAt(builder.ToString(), 0) && builder[0] != '_' && !char.IsHighSurrogate(builder[0]))
+        if (!IsLetterStartAt(builder.ToString(), 0) && builder[0] != '_')
         {
             builder.Insert(0, '_');
         }
@@ -134,6 +134,15 @@ internal static class AutorediNaming
                 case '\'':
                     builder.Append("&apos;");
                     break;
+                // Every C# line terminator would end a /// comment and let the rest of the
+                // value become code, so they become spaces along with other control chars.
+                case '\r':
+                case '\n':
+                case '\u0085':
+                case '\u2028':
+                case '\u2029':
+                    builder.Append(' ');
+                    break;
                 default:
                     builder.Append(char.IsControl(ch) ? ' ' : ch);
                     break;
@@ -145,6 +154,7 @@ internal static class AutorediNaming
 
     /// <summary>
     /// Returns whether a group name needs more than the documented PascalCase conversion.
+    /// Allocation-free: compares the upper-cased first character and the remaining span.
     /// </summary>
     public static bool RequiresSanitization(string value)
     {
@@ -153,13 +163,14 @@ internal static class AutorediNaming
             return true;
         }
 
-        var expected = value;
-        if (IsLetterStartAt(value, 0))
+        var fragment = ToIdentifierFragment(value);
+        if (!IsLetterStartAt(value, 0))
         {
-            expected = char.ToUpperInvariant(value[0]) + value.Substring(1);
+            return !string.Equals(value, fragment, StringComparison.Ordinal);
         }
 
-        return !string.Equals(expected, ToIdentifierFragment(value), StringComparison.Ordinal);
+        return char.ToUpperInvariant(value[0]) != fragment[0]
+            || !value.AsSpan(1).SequenceEqual(fragment.AsSpan(1));
     }
 
     private static string ToNamespaceSegment(string value)

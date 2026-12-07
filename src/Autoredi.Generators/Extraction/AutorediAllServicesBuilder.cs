@@ -49,7 +49,7 @@ internal static class AutorediAllServicesBuilder
         builder.Line("/// Emitted only for executable projects. Existing descriptors are never replaced, and calling");
         builder.Line("/// this method more than once adds no duplicates.");
         builder.Line("/// </remarks>");
-        builder.Line("/// <param name=\"services\">The <see cref=\"global::Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
+        builder.Line("/// <param name=\"services\">The <see cref=\"Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
         builder.Line("/// <returns>The same <paramref name=\"services\"/> instance, for chaining.</returns>");
     }
 }

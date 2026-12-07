@@ -1,13 +1,11 @@
 using Microsoft.CodeAnalysis;
-using System.Collections.Immutable;
 
 namespace Autoredi.Generators;
 
 /// <summary>
-/// Diagnostics reported by the Autoredi generator. Only descriptors that are actually
-/// wired to a code path live here.
+/// Diagnostics reported by the Autoredi generator. Every descriptor here is wired to a code path.
 /// </summary>
-public static class Diagnostics
+internal static class Diagnostics
 {
     private const string Category = "AutorediSourceGenerator";
 
@@ -22,7 +20,7 @@ public static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidLifetime = new(
         id: "AUTOREDI010",
         title: "Invalid service lifetime specified",
-        messageFormat: "The service lifetime specified for class '{0}' is invalid. Use a valid ServiceLifetime value (Transient, Scoped, or Singleton).",
+        messageFormat: "The service lifetime '{1}' specified for class '{0}' is invalid. Use Singleton, Scoped, or Transient.",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -30,7 +28,15 @@ public static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidInterfaceType = new(
         id: "AUTOREDI011",
         title: "Invalid interface type",
-        messageFormat: "The type '{1}' specified for class '{0}' is not an interface (or is null). Specify a valid interface type.",
+        messageFormat: "The service type '{1}' specified for class '{0}' is not an interface (or is null). Specify an interface implemented by the class.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidImplementationType = new(
+        id: "AUTOREDI012",
+        title: "Invalid Autoredi implementation type",
+        messageFormat: "The type '{0}' cannot be registered by Autoredi: {1}. Use an accessible, non-static, non-abstract class with a public constructor; a generic class is allowed only when every requested service type is an open generic definition.",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -43,10 +49,10 @@ public static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor InvalidImplementationType = new(
-        id: "AUTOREDI012",
-        title: "Invalid Autoredi implementation type",
-        messageFormat: "The type '{0}' cannot be registered by Autoredi. Use an accessible, non-static, non-abstract, non-generic class with a public constructor.",
+    public static readonly DiagnosticDescriptor MethodNameCollision = new(
+        id: "AUTOREDI023",
+        title: "Generated method name collision",
+        messageFormat: "The generated method name 'AddAutorediServices{0}' collides with another generated method. Rename the group (or assembly) so each generated method name is unique; the colliding registrations are skipped.",
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -74,38 +80,4 @@ public static class Diagnostics
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
-
-    public static readonly DiagnosticDescriptor MethodNameCollision = new(
-        id: "AUTOREDI023",
-        title: "Generated method name collision",
-        messageFormat: "The generated method name 'AddAutorediServices{0}' collides with another generated method. Rename the group (or assembly) so each generated method name is unique; the colliding registrations are skipped.",
-        category: Category,
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    /// <summary>
-    /// Maps a diagnostic id to its descriptor. Every id the generator can produce lives here,
-    /// so an unknown id is a programming error, not a lookup miss to guess at.
-    /// </summary>
-    private static readonly ImmutableDictionary<string, DiagnosticDescriptor> DescriptorsById =
-        new DiagnosticDescriptor[]
-        {
-            InterfaceNotImplemented,
-            InvalidLifetime,
-            InvalidInterfaceType,
-            InvalidImplementationType,
-            InvalidGroupName,
-            ServiceTypeNotAccessible,
-            ReferencedAssemblyNotCompatible,
-            OpenGenericServiceTypeMismatch,
-            MethodNameCollision,
-        }.ToImmutableDictionary(static descriptor => descriptor.Id, StringComparer.Ordinal);
-
-    /// <summary>
-    /// Resolves the descriptor for a previously collected diagnostic id.
-    /// </summary>
-    public static DiagnosticDescriptor Resolve(string id) =>
-        DescriptorsById.TryGetValue(id, out var descriptor)
-            ? descriptor
-            : throw new ArgumentOutOfRangeException(nameof(id), id, "Unknown Autoredi diagnostic id.");
 }

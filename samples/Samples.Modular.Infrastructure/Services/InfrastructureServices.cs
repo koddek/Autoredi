@@ -4,13 +4,13 @@ using Samples.Common.Interfaces;
 
 namespace Samples.Modular.Infrastructure.Services;
 
-[Autoredi(ServiceLifetime.Singleton, group: "Firebase", priority: 100)]
+[Autoredi(ServiceLifetime.Singleton, Group =  "Firebase", Priority =  100)]
 public class FirebaseCore
 {
     public string Name => "Infrastructure Core Firebase";
 }
 
-[Autoredi(ServiceLifetime.Scoped, group: "Storage")]
+[Autoredi(ServiceLifetime.Scoped, Group =  "Storage")]
 public class DatabaseService
 {
     public string Status => "Connected";

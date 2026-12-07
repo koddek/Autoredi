@@ -19,18 +19,17 @@ Autoredi 2.x targets `net11.0` only; referencing it works from .NET 11 projects.
 ## Attribute quick reference
 
 ```csharp
-[Autoredi(lifetime, interfaceType, serviceKey, group, priority)]
-[Autoredi(..., InterfaceTypes = new[] { typeof(A), typeof(B) })]
+[Autoredi(lifetime = Transient, params serviceTypes)]
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo), typeof(ICache), ServiceKey = "sql", Group = "Storage", Priority = 10)]
 ```
 
 | Parameter | Default | Effect |
 |---|---|---|
 | `lifetime` | `Transient` | Singleton / Scoped / Transient. Out-of-range values fail the build (AUTOREDI010). |
-| `interfaceType` | null | Register as this service type instead of self. Must be an interface the class implements (AUTOREDI011 / AUTOREDI007 otherwise). |
-| `serviceKey` | null | Keyed registration (MEDI 8+). Resolve via `GetKeyedService(key)` or `[FromKeyedServices]`. |
-| `group` | null | Partitions registrations into separate generated methods. |
-| `priority` | 0 | Higher emitted first within the selected method; ties break alphabetically by type name. It orders descriptors, not MEDI's single-service winner. |
-| `InterfaceTypes` (property) | null | One descriptor per unique interface; replaces `interfaceType`; no self-registration when non-empty. Entries may be open generic definitions (`typeof(IFoo<>)`) when the class is a generic implementation. |
+| `serviceTypes` (params) | empty | Register as these service types (usually interfaces) instead of self. Each must be an interface the class implements (AUTOREDI011 / AUTOREDI007 otherwise). May be open generic definitions (`typeof(IFoo<>))`) when the class is a generic implementation. |
+| `ServiceKey` (property) | null | Keyed registration (MEDI 8+). Resolve via `GetKeyedService(key)` or `[FromKeyedServices]`. |
+| `Group` (property) | null | Partitions registrations into separate generated methods. |
+| `Priority` (property) | 0 | Higher is emitted later within the selected method, so it wins MEDI's last-registration single-service resolution; ties break alphabetically by type name. |
 
 The decorated type must be a non-static, non-abstract, non-generic class with a public constructor, unless it registers open generic service types (see below). Invalid implementation types produce AUTOREDI012.
 
@@ -39,8 +38,8 @@ The decorated type must be a non-static, non-abstract, non-generic class with a 
 `typeof(IFoo<>)` requests an open generic service type. The decorated class must be a generic class whose type parameters map positionally to the service type's parameters (`class Repo<A, B> : IRepo<A, B>` works, `class Repo<A, B> : IRepo<B, A>` does not); otherwise the generator reports AUTOREDI027. The request cannot be mixed with closed entries on the same class (AUTOREDI012). Keyed open generics work the same as closed ones. The registration contract is identical: `TryAddAutorediDescriptor` decides via the same per-method index, so every construction follows the same all-implementations-kept rule.
 
 Syntax rules:
-- Positional args cannot skip: `[Autoredi(typeof(X))]` is illegal — pass lifetime first or use named form for later params (`group:`, `priority:`).
-- `InterfaceTypes` is a settable property (named argument): `InterfaceTypes = [typeof(IRepo), typeof(ICache)]`.
+- Positional args cannot skip: `[Autoredi(typeof(X))]` is illegal — pass lifetime first, or use the named properties for options (`ServiceKey =`, `Group =`, `Priority =`).
+- Service types are positional after the lifetime: `[Autoredi(ServiceLifetime.Scoped, typeof(IRepo), typeof(ICache))]`. Duplicates are emitted once.
 
 ## Generated methods
 
@@ -55,12 +54,13 @@ Syntax rules:
 
 Generated methods fill gaps and never replace what is already registered.
 
-Self-registration (no `interfaceType`): `services.TryAddSingleton<T>();` — the exact MEDI `TryAdd` guarantee. Keyed self registrations emit the matching `TryAddKeyedTransient/Scoped/Singleton`.
+Self-registration (no service types): `services.TryAddSingleton<T>();` — the exact MEDI `TryAdd` guarantee. Keyed self registrations emit the matching `TryAddKeyedTransient/Scoped/Singleton`.
 
-Interface registration (with `interfaceType` or `InterfaceTypes`): the emitted line is
+Interface registration (with one or more service types): the emitted line is
 `TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.<Lifetime><IFoo, Foo>());`. The calling
 method builds an `AutorediIndex` (a hash set of the service type + key + implementation type combinations
-already registered) so the check is O(1) per descriptor instead of a rescan. Resolution semantics:
+already registered) so the check is O(1) per descriptor instead of a rescan. An empty collection skips the
+index and adds descriptors directly. Resolution semantics:
 
 | Already present for that service type + key | Result |
 |---|---|
@@ -92,7 +92,7 @@ public sealed class AppConfig { }
 [Autoredi(ServiceLifetime.Scoped, typeof(IUserRepo))]       // interface mapping
 public sealed class SqlUserRepo : IUserRepo { }
 
-[Autoredi(ServiceLifetime.Transient, typeof(INotifier), "email", group: "Notify")]
+[Autoredi(ServiceLifetime.Transient, typeof(INotifier), ServiceKey = "email", Group = "Notify")]
 public sealed class EmailNotifier : INotifier { }           // keyed + grouped
 
 var services = new ServiceCollection();
@@ -106,7 +106,7 @@ INotifier email = provider.GetRequiredKeyedService<INotifier>("email");
 Multi-interface in one attribute:
 
 ```csharp
-[Autoredi(ServiceLifetime.Scoped, InterfaceTypes = [typeof(IRepo), typeof(ICache)])]
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo), typeof(ICache))]
 public sealed class RedisStore : IRepo, ICache { }
 // emits one TryAddAutorediDescriptor call per interface, e.g.
 //   TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Scoped<IRepo, RedisStore>());
@@ -119,7 +119,7 @@ Open generic registration in one attribute:
 public sealed class SqlRepository<T> : IRepository<T> { }
 // one open generic descriptor; every closed construction resolves afterwards:
 //   provider.GetRequiredService<IRepository<User>>()
-// keyed: [Autoredi(ServiceLifetime.Scoped, typeof(IRepository<>), "sql")]
+// keyed: [Autoredi(ServiceLifetime.Scoped, typeof(IRepository<>), ServiceKey = "sql")]
 ```
 
 Cross-assembly selective registration from a library's generated class:
@@ -163,7 +163,7 @@ Fix guidance: use a concrete implementation with a public constructor, rename th
 - Two libraries can generate a method with the same name (e.g. two `Storage` groups). Importing both Autoredi namespaces and calling it unqualified is CS0121; alias one class (`using InfrastructureAutoredi = MyApp.Infrastructure.Autoredi.AutorediServiceCollectionExtensions;`).
 - Group methods are per-assembly by design; there is no automatic cross-assembly group fan-out.
 - MEDI resolves each service type independently — two interfaces backed by one singleton class produce two instances unless you register an instance manually (standard MEDI behavior, not an Autoredi quirk).
-- `Priority` orders descriptors inside one generated method. It does not decide which implementation MEDI returns for a single service; use keyed registrations for that.
+- `Priority` orders descriptors inside one generated method: ascending, so the highest priority is registered last and wins MEDI's single-service resolution. Use keyed registrations when the choice must be explicit rather than order-dependent.
 - A generated interface registration is skipped when you already registered that service type with an instance or a factory. That is deliberate, but it also means adding a factory for `IFoo` silently disables every generated `IFoo` registration in the container.
 
 ## Verify changes

@@ -5,109 +5,105 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace Autoredi.Tests.Generator;
 
 /// <summary>
-/// Runs the Autoredi generator against hermetic in-memory sources and returns
-/// the generated trees plus generator diagnostics. The [Autoredi] attribute and a
-/// ServiceLifetime mirror are embedded per compilation, so no external package
-/// references beyond BCL facades are needed.
+/// Runs the Autoredi generator against hermetic in-memory sources and returns the
+/// generated trees plus generator and compilation diagnostics. The compilation references
+/// the real shipped Autoredi attribute assembly, so these tests cannot drift from the
+/// public attribute surface.
 /// </summary>
 internal static class GeneratorTestHarness
 {
-    private const string AttributeAndEnumSource = """
-        namespace Microsoft.Extensions.DependencyInjection
-        {
-            public enum ServiceLifetime
-            {
-                Singleton = 0,
-                Scoped = 1,
-                Transient = 2
-            }
-        }
-
-        namespace Autoredi.Attributes
-        {
-            [System.AttributeUsage(System.AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
-            public sealed class AutorediAttribute(
-                Microsoft.Extensions.DependencyInjection.ServiceLifetime lifetime =
-                    Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient,
-                System.Type? interfaceType = null,
-                string? serviceKey = null,
-                string? group = null,
-                int priority = 0
-            ) : System.Attribute
-            {
-                public Microsoft.Extensions.DependencyInjection.ServiceLifetime Lifetime => lifetime;
-                public System.Type? InterfaceType => interfaceType;
-                public string? ServiceKey => serviceKey;
-                public string? Group => group;
-                public int Priority => priority;
-                public System.Type[]? InterfaceTypes { get; set; }
-            }
-        }
-        """;
+    private static readonly Lazy<ImmutableArray<MetadataReference>> References = new(BuildReferences);
 
     public static (ImmutableArray<Diagnostic> Diagnostics, ImmutableDictionary<string, string> Sources) Run(
         string userSource,
         string assemblyName = "Probe",
-        bool generateAggregator = false)
+        bool executable = false,
+        bool diagnoseDocumentation = false,
+        IEnumerable<MetadataReference>? extraReferences = null)
     {
-        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        var references = new List<MetadataReference>
-        {
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.dll")),
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Runtime.Extensions.dll")),
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Reflection.dll")),
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Collections.dll")),
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.Private.CoreLib.dll")),
-            // MEDI's Type/Type and keyed Type factories resolve through overloads whose
-            // parameter list uses System.IServiceProvider (System.ComponentModel).
-            MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "System.ComponentModel.dll")),
-            MetadataReference.CreateFromFile(typeof(IServiceCollection).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(ServiceCollection).Assembly.Location),
-        };
-
+        var parseOptions = new CSharpParseOptions(
+            documentationMode: diagnoseDocumentation ? DocumentationMode.Diagnose : DocumentationMode.None);
         var syntaxTrees = new List<SyntaxTree>
         {
-            CSharpSyntaxTree.ParseText(AttributeAndEnumSource, path: "AttributeAndEnum.cs"),
-            CSharpSyntaxTree.ParseText(userSource, path: "UserSource.cs"),
+            CSharpSyntaxTree.ParseText(userSource, parseOptions, path: "UserSource.cs"),
         };
 
-        if (generateAggregator)
+        if (executable)
         {
             syntaxTrees.Add(CSharpSyntaxTree.ParseText(
-                "public static class AutorediTestEntryPoint { public static void Main() { } }",
+                "internal static class EntryPoint { private static void Main() { } }",
+                parseOptions,
                 path: "EntryPoint.cs"));
         }
 
+        var references = extraReferences is null
+            ? References.Value
+            : References.Value.AddRange(extraReferences);
         var compilation = CSharpCompilation.Create(
             assemblyName,
             syntaxTrees,
             references,
-            new CSharpCompilationOptions(generateAggregator ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
+            new CSharpCompilationOptions(executable ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
 
         var driver = CSharpGeneratorDriver.Create(new global::Autoredi.Generators.AutorediGenerator());
         var result = driver.RunGenerators(compilation).GetRunResult();
 
         var sources = result.GeneratedTrees.ToImmutableDictionary(
-            t => Path.GetFileName(t.FilePath),
-            t => t.GetText().ToString());
+            tree => Path.GetFileName(tree.FilePath),
+            tree => tree.GetText().ToString(),
+            StringComparer.Ordinal);
 
         var outputCompilation = compilation.AddSyntaxTrees(result.GeneratedTrees);
-        var compilationDiagnostics = outputCompilation.GetDiagnostics();
-        var diagnostics = result.Diagnostics.AddRange(compilationDiagnostics);
+        var diagnostics = result.Diagnostics.AddRange(outputCompilation.GetDiagnostics());
 
         return (diagnostics, sources);
     }
 
-    public static bool HasDiagnostic(ImmutableArray<Diagnostic> diagnostics, string id) =>
-        diagnostics.Any(d => d.Id == id);
+    private static ImmutableArray<MetadataReference> BuildReferences()
+    {
+        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var paths = new SortedSet<string>(StringComparer.Ordinal)
+        {
+            typeof(object).Assembly.Location,
+            Path.Combine(runtimeDir, "System.Runtime.dll"),
+            Path.Combine(runtimeDir, "System.Runtime.Extensions.dll"),
+            Path.Combine(runtimeDir, "System.Collections.dll"),
+            Path.Combine(runtimeDir, "System.ComponentModel.dll"),
+            Path.Combine(runtimeDir, "System.Linq.dll"),
+            typeof(IServiceCollection).Assembly.Location,
+            typeof(ServiceCollection).Assembly.Location,
+            typeof(global::Autoredi.Attributes.AutorediAttribute).Assembly.Location,
+        };
 
-    public static bool HasCompilationErrors(ImmutableArray<Diagnostic> diagnostics) =>
-        diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error
-            && d.Id.StartsWith("CS", StringComparison.Ordinal));
+        return paths
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+            .ToImmutableArray();
+    }
+
+    /// <summary>
+    /// Compiles a source into an in-memory library reference, so aggregation tests can
+    /// present a real referenced assembly to the marker probe.
+    /// </summary>
+    public static MetadataReference CompileLibrary(string assemblyName, string source)
+    {
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            [CSharpSyntaxTree.ParseText(source, path: assemblyName + ".cs")],
+            References.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        return compilation.ToMetadataReference();
+    }
+
+    public static bool HasDiagnostic(ImmutableArray<Diagnostic> diagnostics, string id) =>
+        diagnostics.Any(diagnostic => diagnostic.Id == id);
 
     public static bool HasLocatedDiagnostic(ImmutableArray<Diagnostic> diagnostics, string id) =>
-        diagnostics.Any(d => d.Id == id && d.Location != Location.None);
+        diagnostics.Any(diagnostic => diagnostic.Id == id && diagnostic.Location != Location.None);
+
+    public static bool HasCompilationErrors(ImmutableArray<Diagnostic> diagnostics) =>
+        diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error
+            && diagnostic.Id.StartsWith("CS", StringComparison.Ordinal));
 
     public static bool SourceContains(ImmutableDictionary<string, string> sources, string fragment) =>
         sources.Values.Any(source => source.Contains(fragment, StringComparison.Ordinal));

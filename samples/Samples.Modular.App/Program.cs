@@ -24,7 +24,7 @@ public interface ITelemetry
 /// Demonstrates multi-interface registration: one attribute fans out to
 /// one descriptor per interface, guarded by the generated descriptor index.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, InterfaceTypes = [typeof(IAudit), typeof(ITelemetry)])]
+[Autoredi(ServiceLifetime.Singleton, typeof(IAudit), typeof(ITelemetry))]
 public class CompositeAuditor : IAudit, ITelemetry
 {
     public string Trail() => "audit-ok";
@@ -43,7 +43,7 @@ public enum Channel
     Push
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), "app-email", group: "Notify")]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = "app-email", Group = "Notify")]
 public class AppEmailNotificationService : INotificationService
 {
     public string Channel => "Email";

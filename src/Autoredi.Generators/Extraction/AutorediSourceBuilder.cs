@@ -8,7 +8,7 @@ internal sealed record GeneratedResult(string Source, ImmutableArray<Diagnostic>
 
 /// <summary>
 /// Generates the IServiceCollection extension methods for Autoredi registrations.
-/// Registrations use TryAdd semantics: they fill gaps and never override existing entries.
+/// Registrations fill gaps and never override existing entries.
 /// </summary>
 internal static class AutorediSourceBuilder
 {
@@ -28,21 +28,22 @@ internal static class AutorediSourceBuilder
         builder.Namespace(@namespace);
 
         var validTargets = targets.Where(t => t.IsValid).ToImmutableArray();
-        // "All" is reserved for the cross-assembly aggregator emitted by AutorediAllServicesBuilder.
-        HashSet<string> claimedNames = [with(StringComparer.Ordinal), $"{MethodPrefix}All"];
         var assemblySuffix = AutorediNaming.ToAssemblyMethodSuffix(assemblyName);
+        // "All" is reserved for the cross-assembly aggregator, and the assembly-wide method is
+        // reserved up front so a colliding group is skipped instead of suppressing it.
+        HashSet<string> claimedNames = [with(StringComparer.Ordinal), $"{MethodPrefix}All", $"{MethodPrefix}{assemblySuffix}"];
 
         builder.Class("public static partial", "AutorediServiceCollectionExtensions");
         builder.Block(b =>
         {
-            if (validTargets.Any(t => !t.InterfaceTypes.IsEmpty))
+            if (validTargets.Any(t => !t.ServiceTypes.IsEmpty))
             {
                 GenerateTryAddHelper(b);
             }
 
             GenerateDefaultServicesMethod(b, validTargets);
-            GenerateGroupMethods(b, validTargets, assemblySuffix, claimedNames, diagnostics);
-            GenerateAssemblyWideServicesMethod(b, validTargets, assemblyName, assemblySuffix, claimedNames, diagnostics);
+            GenerateGroupMethods(b, validTargets, claimedNames, diagnostics);
+            GenerateAssemblyWideServicesMethod(b, validTargets, assemblyName, assemblySuffix);
         });
 
         return new GeneratedResult(builder.ToString(), diagnostics.ToImmutableArray());
@@ -60,19 +61,23 @@ internal static class AutorediSourceBuilder
     /// no implementation type is an instance or factory registration, so a human already decided
     /// what resolves; an identical implementation type is a duplicate; anything else is another
     /// implementation and is kept.
+    /// When the collection is empty (the common startup path) no index is allocated at all and
+    /// every descriptor is added directly.
     /// </summary>
     private static void GenerateTryAddHelper(CodeBuilder builder)
     {
         builder.Class("private sealed", "AutorediIndex");
         builder.Block(cls =>
         {
-            cls.Line("private readonly HashSet<(Type ServiceType, object? ServiceKey, Type? ImplementationType)> entries = new();");
+            cls.Line("private readonly HashSet<(Type ServiceType, object? ServiceKey, Type? ImplementationType)> entries;");
             cls.Line();
             cls.Line("private AutorediIndex(IServiceCollection services)");
             cls.Block(ctor =>
             {
+                ctor.Line("entries = new HashSet<(Type ServiceType, object? ServiceKey, Type? ImplementationType)>(services.Count);");
                 ctor.Line("foreach (var existing in services)");
-                ctor.Block(body => body.Line("Add(existing);"));
+                ctor.Block(body => body.Line(
+                    "entries.Add((existing.ServiceType, existing.ServiceKey, existing.ImplementationType));"));
             });
             cls.Line();
             cls.Line("internal static AutorediIndex Build(IServiceCollection services) => new AutorediIndex(services);");
@@ -83,8 +88,8 @@ internal static class AutorediSourceBuilder
                 // ImplementationType is null for instance and factory registrations, so a
                 // hand-written one owns this service type and key. The same implementation type
                 // is a duplicate. Any other implementation type is kept so implementations
-                // contributed by other assemblies survive the aggregate. One hash lookup, no
-                // nested hash sets.
+                // contributed by other assemblies survive the aggregate. One hash lookup per
+                // case, no nested hash sets.
                 match.Line("return entries.Contains((descriptor.ServiceType, descriptor.ServiceKey, null))");
                 match.Line("    || entries.Contains((descriptor.ServiceType, descriptor.ServiceKey, descriptor.ImplementationType));");
             });
@@ -97,17 +102,24 @@ internal static class AutorediSourceBuilder
         });
         builder.Line();
 
-        builder.Method("private static", "void", "TryAddAutorediDescriptor", "IServiceCollection services, AutorediIndex autorediIndex, ServiceDescriptor descriptor");
+        builder.Method("private static", "void", "TryAddAutorediDescriptor", "IServiceCollection services, AutorediIndex? autorediIndex, ServiceDescriptor descriptor");
         builder.Block(b =>
         {
+            b.Line("if (autorediIndex is null)");
+            b.Block(fresh =>
+            {
+                fresh.Line("services.Add(descriptor);");
+                fresh.Line("return;");
+            });
+            b.Line();
             b.Line("if (autorediIndex.ContainsMatch(descriptor))");
             b.Block(skip =>
             {
                 skip.Line("return;");
             });
             b.Line();
-            b.Line("services.Add(descriptor);");
             b.Line("autorediIndex.Add(descriptor);");
+            b.Line("services.Add(descriptor);");
         });
         builder.Line();
     }
@@ -131,9 +143,17 @@ internal static class AutorediSourceBuilder
         var materialized = targets as IReadOnlyCollection<AutorediTarget> ?? targets.ToList();
         builder.Line("if (services is null)");
         builder.Block(guard => guard.Line("throw new System.ArgumentNullException(nameof(services));"));
-        if (materialized.Any(t => !t.InterfaceTypes.IsEmpty))
+        if (materialized.Count > 0)
         {
-            builder.Line("var autorediIndex = AutorediIndex.Build(services);");
+            // One emptiness check per call: on a fresh collection every registration is an
+            // O(1) append (nothing can be a duplicate yet), and the descriptor index is not
+            // needed at all. On a populated collection the index makes each check O(1).
+            builder.Line("var isEmpty = services.Count == 0;");
+        }
+
+        if (materialized.Any(t => !t.ServiceTypes.IsEmpty))
+        {
+            builder.Line("var autorediIndex = isEmpty ? null : AutorediIndex.Build(services);");
         }
 
         EmitOrdered(builder, materialized);
@@ -143,28 +163,26 @@ internal static class AutorediSourceBuilder
     private static void GenerateGroupMethods(
         CodeBuilder builder,
         ImmutableArray<AutorediTarget> targets,
-        string assemblySuffix,
         HashSet<string> claimedNames,
         List<Diagnostic> diagnostics)
     {
         var groups = targets
             .Where(t => !string.IsNullOrWhiteSpace(t.Group))
-            .Select(t => t.Group!)
-            .Distinct()
-            .OrderBy(g => g, StringComparer.Ordinal);
+            .GroupBy(t => t.Group!, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal);
 
-        foreach (var raw in groups)
+        foreach (var group in groups)
         {
+            var raw = group.Key;
             var fragment = AutorediNaming.ToIdentifierFragment(raw);
-            var ownerLocation = LocationOfFirst(targets, t => t.Group == raw);
+            var ownerLocation = LocationOfFirst(group, static _ => true);
 
             if (AutorediNaming.RequiresSanitization(raw))
             {
                 diagnostics.Add(Diagnostic.Create(Diagnostics.InvalidGroupName, ownerLocation, raw, fragment));
             }
 
-            if (string.Equals(fragment, assemblySuffix, StringComparison.Ordinal)
-                || !claimedNames.Add($"{MethodPrefix}{fragment}"))
+            if (!claimedNames.Add($"{MethodPrefix}{fragment}"))
             {
                 diagnostics.Add(Diagnostic.Create(Diagnostics.MethodNameCollision, ownerLocation, fragment));
                 continue;
@@ -172,7 +190,7 @@ internal static class AutorediSourceBuilder
 
             GenerateGroupDocComment(builder, raw);
             builder.Method("public static", "IServiceCollection", $"{MethodPrefix}{fragment}", "this IServiceCollection services");
-            builder.Block(b => EmitStandardBody(b, targets.Where(t => t.Group == raw)));
+            builder.Block(b => EmitStandardBody(b, group));
             builder.Line();
         }
     }
@@ -181,30 +199,22 @@ internal static class AutorediSourceBuilder
         CodeBuilder builder,
         ImmutableArray<AutorediTarget> targets,
         string assemblyName,
-        string assemblySuffix,
-        HashSet<string> claimedNames,
-        List<Diagnostic> diagnostics)
+        string assemblySuffix)
     {
-        if (!claimedNames.Add($"{MethodPrefix}{assemblySuffix}"))
-        {
-            // The reserved All method or a group already claimed this name. Point at the
-            // winning group's first registration when there is one.
-            var ownerLocation = LocationOfFirst(targets,
-                t => t.Group is not null && AutorediNaming.ToIdentifierFragment(t.Group) == assemblySuffix);
-            diagnostics.Add(Diagnostic.Create(Diagnostics.MethodNameCollision, ownerLocation, assemblySuffix));
-            return;
-        }
-
         GenerateFullAssemblyServicesDocComment(builder, assemblyName);
         builder.Method("public static", "IServiceCollection", $"{MethodPrefix}{assemblySuffix}", "this IServiceCollection services");
         builder.Block(b => EmitStandardBody(b, targets));
         builder.Line();
     }
 
+    /// <summary>
+    /// Emits targets lowest priority first, so a higher priority is registered later and thus
+    /// wins MEDI's last-registration single-service resolution. Ties break alphabetically.
+    /// </summary>
     private static void EmitOrdered(CodeBuilder builder, IEnumerable<AutorediTarget> targets)
     {
         var ordered = targets
-            .OrderByDescending(t => t.Priority)
+            .OrderBy(t => t.Priority)
             .ThenBy(t => t.ImplementationType, StringComparer.Ordinal);
 
         foreach (var target in ordered)
@@ -219,29 +229,39 @@ internal static class AutorediSourceBuilder
             ? null
             : SymbolDisplay.FormatLiteral(target.ServiceKey, quote: true);
 
-        if (target.InterfaceTypes.IsEmpty)
+        if (target.ServiceTypes.IsEmpty)
         {
             if (keyLiteral is null)
             {
-                var directMethod = target.Lifetime switch
+                var descriptorMethod = target.Lifetime switch
                 {
-                    ServiceLifetime.Singleton => "TryAddSingleton",
-                    ServiceLifetime.Scoped => "TryAddScoped",
-                    _ => "TryAddTransient"
+                    ServiceLifetime.Singleton => "Singleton",
+                    ServiceLifetime.Scoped => "Scoped",
+                    _ => "Transient"
                 };
 
-                builder.Line($"services.{directMethod}<{target.ImplementationType}>();");
+                builder.Line("if (isEmpty)");
+                builder.Block(fresh => fresh.Line(
+                    $"services.Add(ServiceDescriptor.{descriptorMethod}<{target.ImplementationType}, {target.ImplementationType}>());"));
+                builder.Line("else");
+                builder.Block(populated => populated.Line(
+                    $"services.TryAdd{descriptorMethod}<{target.ImplementationType}>();"));
             }
             else
             {
-                var keyedMethod = target.Lifetime switch
+                var descriptorMethod = target.Lifetime switch
                 {
-                    ServiceLifetime.Singleton => "TryAddKeyedSingleton",
-                    ServiceLifetime.Scoped => "TryAddKeyedScoped",
-                    _ => "TryAddKeyedTransient"
+                    ServiceLifetime.Singleton => "KeyedSingleton",
+                    ServiceLifetime.Scoped => "KeyedScoped",
+                    _ => "KeyedTransient"
                 };
 
-                builder.Line($"services.{keyedMethod}<{target.ImplementationType}>({keyLiteral});");
+                builder.Line("if (isEmpty)");
+                builder.Block(fresh => fresh.Line(
+                    $"services.Add(ServiceDescriptor.{descriptorMethod}<{target.ImplementationType}, {target.ImplementationType}>({keyLiteral}));"));
+                builder.Line("else");
+                builder.Block(populated => populated.Line(
+                    $"services.TryAdd{descriptorMethod}<{target.ImplementationType}>({keyLiteral});"));
             }
 
             return;
@@ -258,26 +278,26 @@ internal static class AutorediSourceBuilder
         // implementations contributed by other assemblies are never dropped as duplicates.
         // Open generic service types use the typeof-based ServiceDescriptor factories; the
         // descriptor, the key and the index path are identical to closed registrations.
-        foreach (var interfaceType in target.InterfaceTypes.Values)
+        foreach (var serviceType in target.ServiceTypes.Values)
         {
-            if (interfaceType.IsOpenGeneric)
+            if (serviceType.IsOpenGeneric)
             {
                 builder.Line(keyLiteral is null
-                    ? $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.{factory}(typeof({interfaceType.Display}), typeof({target.ImplementationType})));"
-                    : $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Keyed{factory}(typeof({interfaceType.Display}), {keyLiteral}, typeof({target.ImplementationType})));");
+                    ? $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.{factory}(typeof({serviceType.Display}), typeof({target.ImplementationType})));"
+                    : $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Keyed{factory}(typeof({serviceType.Display}), {keyLiteral}, typeof({target.ImplementationType})));");
                 continue;
             }
 
             builder.Line(keyLiteral is null
-                ? $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.{factory}<{interfaceType.Display}, {target.ImplementationType}>());"
-                : $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Keyed{factory}<{interfaceType.Display}, {target.ImplementationType}>({keyLiteral}));");
+                ? $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.{factory}<{serviceType.Display}, {target.ImplementationType}>());"
+                : $"TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Keyed{factory}<{serviceType.Display}, {target.ImplementationType}>({keyLiteral}));");
         }
     }
 
     private static void GenerateDefaultServicesDocComment(CodeBuilder builder)
     {
         builder.Line("/// <summary>");
-        builder.Line("/// Registers the default (ungrouped) Autoredi services from this assembly using TryAdd semantics.");
+        builder.Line("/// Registers the default (ungrouped) Autoredi services from this assembly using fill-gap semantics.");
         builder.Line("/// </summary>");
         builder.Line("/// <remarks>");
         builder.Line("/// If no groups are defined in this assembly, this method registers every service emitted by the assembly.");
@@ -286,7 +306,7 @@ internal static class AutorediSourceBuilder
         builder.Line("/// assemblies, so <c>IEnumerable&lt;T&gt;</c> resolves them all. Resolving a single <c>T</c> still follows");
         builder.Line("/// MEDI's normal last-registration behavior; use keyed registrations when selection must be explicit.");
         builder.Line("/// </remarks>");
-        builder.Line($"/// <param name=\"services\">The <see cref=\"global::Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
+        builder.Line("/// <param name=\"services\">The <see cref=\"Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
         builder.Line("/// <returns>The same <paramref name=\"services\"/> instance, for chaining.</returns>");
     }
 
@@ -294,13 +314,13 @@ internal static class AutorediSourceBuilder
     {
         builder.Line("/// <summary>");
         var escapedGroup = AutorediNaming.EscapeXmlText(group);
-        builder.Line($"/// Registers the '{escapedGroup}' Autoredi group from this assembly using TryAdd semantics.");
+        builder.Line($"/// Registers the '{escapedGroup}' Autoredi group from this assembly using fill-gap semantics.");
         builder.Line("/// </summary>");
         builder.Line("/// <remarks>");
         builder.Line("/// Only classes attributed with this group name are registered. Existing registrations");
         builder.Line("/// are never overridden, and calling this method more than once adds no duplicates.");
         builder.Line("/// </remarks>");
-        builder.Line($"/// <param name=\"services\">The <see cref=\"global::Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
+        builder.Line("/// <param name=\"services\">The <see cref=\"Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
         builder.Line("/// <returns>The same <paramref name=\"services\"/> instance, for chaining.</returns>");
     }
 
@@ -308,14 +328,14 @@ internal static class AutorediSourceBuilder
     {
         builder.Line("/// <summary>");
         var escapedAssemblyName = AutorediNaming.EscapeXmlText(assemblyName);
-        builder.Line($"/// Registers every Autoredi service emitted by {escapedAssemblyName} (all groups included) using TryAdd semantics.");
+        builder.Line($"/// Registers every Autoredi service emitted by {escapedAssemblyName} (all groups included) using fill-gap semantics.");
         builder.Line("/// </summary>");
         builder.Line("/// <remarks>");
         builder.Line("/// Registers the same service set as the default and group methods; ordering is calculated for this method.");
         builder.Line("/// Existing descriptors are never replaced, and calling this method more than once adds no duplicates.");
         builder.Line("/// To include referenced assemblies as well, use <c>AddAutorediServicesAll</c> (executables only).");
         builder.Line("/// </remarks>");
-        builder.Line($"/// <param name=\"services\">The <see cref=\"global::Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
+        builder.Line("/// <param name=\"services\">The <see cref=\"Microsoft.Extensions.DependencyInjection.IServiceCollection\"/> to add registrations to.</param>");
         builder.Line("/// <returns>The same <paramref name=\"services\"/> instance, for chaining.</returns>");
     }
 

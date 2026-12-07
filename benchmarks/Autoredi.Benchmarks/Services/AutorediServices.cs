@@ -45,21 +45,21 @@ public class AutorediServiceC : IServiceC
 }
 
 // Keyed services
-[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), "key1")]
+[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), ServiceKey = "key1")]
 public class AutorediKeyedService1 : IKeyedService
 {
     public string Name => "Key1";
     public void DoWork() { }
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), "key2")]
+[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), ServiceKey = "key2")]
 public class AutorediKeyedService2 : IKeyedService
 {
     public string Name => "Key2";
     public void DoWork() { }
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), "key3")]
+[Autoredi(ServiceLifetime.Singleton, typeof(IKeyedService), ServiceKey = "key3")]
 public class AutorediKeyedService3 : IKeyedService
 {
     public string Name => "Key3";

@@ -13,6 +13,7 @@ Autoredi is on [nuget.org](https://www.nuget.org/packages/Autoredi/), so `dotnet
 
 - [Installation](#installation)
 - [Usage](#usage)
+  - [Attribute surface](#attribute-surface)
   - [Simple: Registering a Concrete Service](#simple-registering-a-concrete-service)
   - [Intermediate: Single Interface Implementation](#intermediate-single-interface-implementation)
   - [Advanced: Keyed Services for Multiple Implementations](#advanced-keyed-services-for-multiple-implementations)
@@ -39,9 +40,7 @@ dotnet add package Microsoft.Extensions.DependencyInjection
 
 Autoredi references `Microsoft.Extensions.DependencyInjection.Abstractions` for its generated API. The full `Microsoft.Extensions.DependencyInjection` package supplies `ServiceCollection` and `BuildServiceProvider` in application and sample hosts.
 
-From 2.0.0 the package targets `net11.0` only: the MEDI abstractions ship in the .NET 11 shared framework, so consumers need no MEDI package at all. Consumers on `netstandard2.0` or `net10.0` should stay on `Autoredi` 1.0.0.
-
-From 2.0.0 the package targets `net11.0` only; the netstandard2.0 and net10.0 assets are gone. The analyzer itself is `netstandard2.0` and self-contained, so the generator runs on every supported SDK.
+From 2.0.0 the package targets `net11.0` only: the MEDI abstractions ship in the .NET 11 shared framework, so consumers need no MEDI package at all. Consumers on `netstandard2.0` or `net10.0` should stay on `Autoredi` 1.0.0. The analyzer itself is `netstandard2.0` and self-contained, so the generator runs in every supported SDK and IDE host.
 
 ## Usage
 
@@ -49,9 +48,22 @@ Autoredi makes dependency injection effortless by generating DI registration cod
 
 **Registration contract:** generated registrations never replace an existing descriptor, and calling a generated method twice is safe. Self-registrations use `TryAddSingleton<T>()` / `TryAddScoped<T>()` / `TryAddTransient<T>()`. Interface registrations follow one rule, spelled out in [Registration contract](#registration-contract). MEDI resolves a single service using its normal last-registration behavior, so use keyed services when selection must be explicit.
 
+### Attribute surface
+
+```csharp
+[Autoredi]                                              // register the class as itself
+[Autoredi(ServiceLifetime.Singleton)]                    // self, singleton
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo))]        // one interface
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo), typeof(ICache))] // several interfaces
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo),
+    ServiceKey = "sql", Group = "Storage", Priority = 10)] // named options
+```
+
+Service types are always positional constructor arguments (a `params Type[]`). `ServiceKey`, `Group`, and `Priority` are named properties. An empty service-type list means the class registers as itself.
+
 ### Registration contract
 
-Every generated method fills gaps and never replaces what is already there. For self-registrations that is plain `TryAdd<T>()`. For an interface registration the generated code makes one pass over the existing descriptors for the same service type and key, then (open generic registrations flow through the same check):
+Every generated method fills gaps and never replaces what is already there. For self-registrations that is plain `TryAdd<T>()`. When the collection is empty at the start of the call, the generated code appends descriptors directly instead (a `TryAdd` against an empty collection is the same thing), so the common startup path allocates exactly the descriptors and nothing else. For an interface registration the generated code builds a hash index of the existing descriptors once per method call (skipped entirely when the collection is empty), then checks each descriptor in O(1):
 
 | Already registered for that service type + key | Generated registration |
 |---|---|
@@ -143,7 +155,7 @@ class Program
 [LOG]: Application started successfully.
 ```
 
-The `[Autoredi(ServiceLifetime.Transient, typeof(ILogger))]` attribute registers `ConsoleLogger` as a transient implementation of `ILogger`. Autoredi generates `TryAddAutorediDescriptor(services, ServiceDescriptor.Transient<ILogger, ConsoleLogger>())`, which adds the descriptor unless you already registered that exact implementation or registered an instance/factory for `ILogger` yourself.
+The `[Autoredi(ServiceLifetime.Transient, typeof(ILogger))]` attribute registers `ConsoleLogger` as a transient implementation of `ILogger`. Autoredi generates `TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Transient<ILogger, ConsoleLogger>())`, which adds the descriptor unless you already registered that exact implementation or registered an instance/factory for `ILogger` yourself.
 
 ### Advanced: Keyed Services for Multiple Implementations
 
@@ -165,7 +177,7 @@ public interface INotificationService
     void Send(string message);
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), Keys.Email)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = Keys.Email)]
 public class EmailNotificationService : INotificationService
 {
     public void Send(string message)
@@ -174,7 +186,7 @@ public class EmailNotificationService : INotificationService
     }
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), Keys.SMS)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = Keys.SMS)]
 public class SmsNotificationService : INotificationService
 {
     public void Send(string message)
@@ -229,7 +241,7 @@ public interface INotificationService
     void Send(string message);
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), Keys.Email)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = Keys.Email)]
 public class EmailNotificationService : INotificationService
 {
     public void Send(string message)
@@ -238,7 +250,7 @@ public class EmailNotificationService : INotificationService
     }
 }
 
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), Keys.SMS)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = Keys.SMS)]
 public class SmsNotificationService : INotificationService
 {
     public void Send(string message)
@@ -321,14 +333,14 @@ For large applications, you can organize services into named groups for selectiv
 
 ```csharp
 // Group: "Firebase"
-[Autoredi(ServiceLifetime.Singleton, group: "Firebase")]
+[Autoredi(ServiceLifetime.Singleton, Group = "Firebase")]
 public class FirebaseConfig { }
 
-[Autoredi(ServiceLifetime.Transient, group: "Firebase")]
+[Autoredi(ServiceLifetime.Transient, Group = "Firebase")]
 public class FirebaseRepository { }
 
 // Group: "Account"
-[Autoredi(ServiceLifetime.Scoped, group: "Account")]
+[Autoredi(ServiceLifetime.Scoped, Group = "Account")]
 public class AccountService { }
 
 // No Group (Default)
@@ -377,30 +389,30 @@ See `samples/Samples.Modular.App` for a complete cross-project example. When two
 
 ### Priority Ordering
 
-You can control the order in which services are registered within their groups using the `priority` parameter. Higher values are registered first.
+You can control the order in which services are registered within their groups using the `Priority` property. Higher values are registered later.
 
 ```csharp
-// Priority 100: Registered first
-[Autoredi(ServiceLifetime.Singleton, priority: 100)]
+// Priority 100: registered last, so it wins single-service resolution
+[Autoredi(ServiceLifetime.Singleton, Priority = 100)]
 public class FirstService { }
 
-// Priority 50: Registered second
-[Autoredi(ServiceLifetime.Singleton, priority: 50)]
+// Priority 50: registered second
+[Autoredi(ServiceLifetime.Singleton, Priority = 50)]
 public class SecondService { }
 
-// Default Priority (0): Registered last (in alphabetical order)
+// Default priority (0): registered first (alphabetical among equals)
 [Autoredi(ServiceLifetime.Singleton)]
 public class LastService { }
 ```
 
-Priorities are scoped to the selected registration method. The generated descriptor order is descending priority, with alphabetical type-name tie-breaking. When multiple implementations share a service type, MEDI's normal single-service resolution still uses the last matching descriptor, so use keyed services when priority must determine the selected implementation.
+Priorities are scoped to the selected registration method. The generated descriptor order is ascending priority, with alphabetical type-name tie-breaking. That matches MEDI: the last matching descriptor wins single-service resolution, so the highest priority is the one MEDI returns, and `IEnumerable<T>` yields lowest-to-highest. Keyed registrations remain the way to select an implementation explicitly.
 
 ### Multiple Interfaces
 
-One attribute can register a class against several interfaces. When `InterfaceTypes` has at least one entry, it replaces `interfaceType` entirely and no self-registration is emitted:
+One attribute can register a class against several interfaces by passing more than one service type. No self-registration is emitted when service types are present:
 
 ```csharp
-[Autoredi(ServiceLifetime.Scoped, InterfaceTypes = [typeof(IRepo), typeof(ICache)])]
+[Autoredi(ServiceLifetime.Scoped, typeof(IRepo), typeof(ICache))]
 public class RedisStore : IRepo, ICache { }
 ```
 
@@ -412,7 +424,7 @@ TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Scoped<IRepo
 TryAddAutorediDescriptor(services, autorediIndex, ServiceDescriptor.Scoped<ICache, RedisStore>());
 ```
 
-Each generated method that registers interfaces builds an `AutorediIndex` (a `HashSet`-keyed lookup of the descriptors already present) when it runs, so interface registrations stay O(1) each instead of rescanning the services list.
+Each generated method that registers interfaces builds an `AutorediIndex` (a `HashSet`-keyed lookup of the descriptors already present) when it runs, so interface registrations stay O(1) each instead of rescanning the services list. When the collection is empty, the index is skipped entirely and descriptors are added directly, so the common startup path allocates nothing extra.
 
 Each entry must be an interface implemented by the decorated class; otherwise the generator reports an error at compile time instead of producing broken code. The decorated class must also be non-static, non-abstract, non-generic, and have a public constructor (unless it registers open generic service types, see below).
 
@@ -438,7 +450,7 @@ Resolving `IRepository<User>`, `IRepository<Order>`, ... then works with no extr
 Rules:
 
 - The implementation must be a generic class whose type parameters **map positionally** to the interface's type parameters (`class Repo<A, B> : IRepo<A, B>` works; `class Repo<A, B> : IRepo<B, A>` does not). Otherwise the generator reports `AUTOREDI027` and emits no registration.
-- Every requested service type must be an open generic definition (`typeof(IRepo<>))`). Mixing an open generic with a closed entry on the same generic class reports `AUTOREDI012`, because a closed descriptor cannot be expressed for an open implementation.
+- Every requested service type must be an open generic definition (`typeof(IRepo<>)`). Mixing an open generic with a closed entry on the same generic class reports `AUTOREDI012`, because a closed descriptor cannot be expressed for an open implementation.
 - Keyed open generics work the same way: `[Autoredi(ServiceLifetime.Scoped, typeof(IRepository<>), "sql")]` emits `ServiceDescriptor.KeyedScoped(typeof(...), "sql", typeof(...))`.
 - Nothing is registered for a partially matching implementation; the whole decorated class is all-or-nothing when a request fails validation.
 
@@ -467,10 +479,10 @@ The generator validates attribute usage instead of emitting broken code:
 
 | Id | Severity | Meaning | Fix |
 |---|---|---|---|
-| AUTOREDI007 | Error | Class does not implement the requested interface | Implement it or remove `interfaceType`/entry |
+| AUTOREDI007 | Error | Class does not implement the requested interface | Implement it or remove that service type |
 | AUTOREDI010 | Error | Invalid `ServiceLifetime` value | Use Singleton (0), Scoped (1), or Transient (2) |
 | AUTOREDI011 | Error | Requested service type is not an interface (or null) | Pass an interface type |
-| AUTOREDI012 | Error | Decorated implementation type cannot be registered by MEDI | Use a concrete, non-generic class with a public constructor, or a generic class with positionally mapped type parameters and only open generic requests |
+| AUTOREDI012 | Error | Decorated implementation type cannot be registered by MEDI | Use a concrete class with a public constructor, or a generic class with positionally mapped type parameters and only open generic requests |
 | AUTOREDI018 | Warning | Group name contains characters that require identifier sanitization | None required; method generated from sanitized name (`"my-group"` → `AddAutorediServicesMyGroup`) |
 | AUTOREDI023 | Error | Generated method name collision (`"All"` reserved, group vs assembly fragment, duplicate fragments) | Rename one side; colliding registrations are skipped until resolved |
 | AUTOREDI024 | Error | Service interface is not accessible from generated code (file-local, private, or nested inside an invisible type) | Make the interface public or internal at namespace level |
@@ -491,7 +503,7 @@ Autoredi ships with a coding-agent skill inside the NuGet package. After install
 ~/.nuget/packages/autoredi/<version>/skills/Autoredi/SKILL.md
 ```
 
-It covers the attribute surface, generated-method map, TryAdd contract, diagnostics table, and common pitfalls in a form optimized for AI coding assistants (opencode/Claude Code style SKILL.md frontmatter).
+It covers the attribute surface, generated-method map, registration contract, diagnostics table, and common pitfalls in a form optimized for AI coding assistants (opencode/Claude Code style SKILL.md frontmatter).
 
 ## Contributing
 

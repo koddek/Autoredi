@@ -200,8 +200,8 @@ for (const file of allProjects) {
 // ---------------------------------------------------------------------------
 requireMatch(
   "src/Autoredi/Autoredi.csproj",
-  /<TargetFrameworks>[^<]*netstandard2\.0[^<]*<\/TargetFrameworks>/,
-  "must keep a netstandard2.0 asset so older consumers can reference the package",
+  /<TargetFramework>net11\.0<\/TargetFramework>/,
+  "must target net11.0 (the analyzer stays netstandard2.0 so it loads in every host)",
 );
 // The analyzer must be self-contained: no third-party analyzer payload ships inside the package.
 reject("src/Autoredi/Autoredi.csproj", "Flowgen");

@@ -17,7 +17,7 @@ public static class NotificationKeys
 /// <summary>
 /// Email notification service with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), NotificationKeys.Email)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = NotificationKeys.Email)]
 public class EmailNotifier : INotificationService
 {
     public string Channel => "Email";
@@ -31,7 +31,7 @@ public class EmailNotifier : INotificationService
 /// <summary>
 /// SMS notification service with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), NotificationKeys.SMS)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = NotificationKeys.SMS)]
 public class SmsNotifier : INotificationService
 {
     public string Channel => "SMS";
@@ -45,7 +45,7 @@ public class SmsNotifier : INotificationService
 /// <summary>
 /// Slack notification service with keyed registration.
 /// </summary>
-[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), NotificationKeys.Slack)]
+[Autoredi(ServiceLifetime.Singleton, typeof(INotificationService), ServiceKey = NotificationKeys.Slack)]
 public class SlackNotifier : INotificationService
 {
     public string Channel => "Slack";
