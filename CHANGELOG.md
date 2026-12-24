@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.1] - 2026-12-24
+
+### Fixed
+- `AutorediAttribute` again carries `[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]`. The 2.1.0 attribute rewrite dropped it, so `[Autoredi]` could be applied to any target with no compile error and was silently ignored by the generator. Misuse now fails at compile time (CS0592).
+
 ## [2.1.0] - 2026-12-07
 
 ### Changed (breaking)

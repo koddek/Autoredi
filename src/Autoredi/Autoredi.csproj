@@ -6,7 +6,7 @@
         <TargetFramework>net11.0</TargetFramework>
         <LangVersion>15</LangVersion>
         <PackageId>Autoredi</PackageId>
-        <Version>2.1.0</Version>
+        <Version>2.1.1</Version>
         <IsPackable>true</IsPackable>
         <!-- The attribute package is trim/AOT-safe: it carries no reflection and no runtime
              dependencies beyond MEDI abstractions. The analyzers prove it on every build. -->
