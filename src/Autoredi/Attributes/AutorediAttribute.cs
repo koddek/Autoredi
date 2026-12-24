@@ -69,6 +69,7 @@ namespace Autoredi.Attributes;
 /// class as itself. Each entry must be an interface implemented by the decorated class, or the
 /// generator reports AUTOREDI011 / AUTOREDI007 instead of emitting broken code.
 /// </param>
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
 public sealed class AutorediAttribute(
     ServiceLifetime lifetime = ServiceLifetime.Transient,
     params Type[] serviceTypes
